@@ -1,0 +1,224 @@
+---
+title: "What Makes a House Expensive? A Machine-Learning Workflow, Start to Finish"
+author: "Siyu Xin"
+date: 2026-12-07
+categories:
+  - machine learning
+  - housing
+format:
+  html:
+    toc: true
+    toc-depth: 2
+    code-fold: true
+    code-tools: true
+    theme: cosmo
+jupyter: python3
+execute:
+  warning: false
+  message: false
+---
+
+```{python}
+#| label: setup
+#| include: false
+from pathlib import Path
+import numpy as np, pandas as pd
+import matplotlib.pyplot as plt
+from sklearn.model_selection import train_test_split, GridSearchCV
+from sklearn.linear_model import LinearRegression
+from sklearn.ensemble import RandomForestRegressor, HistGradientBoostingRegressor
+from sklearn.compose import ColumnTransformer
+from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import OneHotEncoder, StandardScaler
+from sklearn.impute import SimpleImputer
+from sklearn.metrics import mean_squared_error, r2_score
+from sklearn.inspection import permutation_importance, PartialDependenceDisplay
+
+# Locate the committed data whether the render runs from the post folder or the site root.
+csv = Path.cwd() / "data" / "housing.csv"
+if not csv.exists():
+    csv = Path.cwd() / "blog" / "posts" / "post10" / "data" / "housing.csv"
+df = pd.read_csv(csv)
+```
+
+# The question
+
+I go to school in California, where housing is famously expensive. That got me
+wondering what actually drives prices here — is it how much people earn, or simply
+where a house sits? Ask anyone and they will say one word: *location*. Ask an
+economist and they will add a second: *income* — richer neighbourhoods, dearer homes.
+This post takes that folk wisdom and runs it through a complete machine-learning
+workflow on real data, to answer two linked questions: **how well can a model predict
+home prices, and when it does, what has it actually learned?**
+
+The aim is not to fit the fanciest possible model. It is to do the whole job
+properly — split the data honestly, tune without cheating, compare against a plain
+benchmark, and then open the box and see what is inside.
+
+# The data
+
+The data are the classic California housing file: **`{python} f"{len(df):,}"`** census
+block groups from the 1990 census, each with its median house value and eight
+descriptors — median income, house age, rooms, population, and crucially the block's
+latitude, longitude, and distance to the ocean. A few hundred rows are missing a
+bedroom count, which we fill with the median rather than drop.
+
+```{python}
+#| label: build
+# light, interpretable feature engineering
+df["rooms_per_household"]  = df.total_rooms / df.households
+df["people_per_household"] = df.population  / df.households
+y = df.pop("median_house_value") / 1000.0          # work in $000s
+X = df
+num = [c for c in X.columns if c != "ocean_proximity"]
+cat = ["ocean_proximity"]
+
+# One honest split. The test set is locked away until the very end.
+Xtr, Xte, ytr, yte = train_test_split(X, y, test_size=0.2, random_state=6400)
+rmse = lambda a, b: mean_squared_error(a, b) ** 0.5
+
+# Preprocessing: impute + scale for the linear model; impute + one-hot for trees.
+pre_lin  = ColumnTransformer([("num", Pipeline([("i", SimpleImputer(strategy="median")),
+                                                ("s", StandardScaler())]), num),
+                              ("cat", OneHotEncoder(handle_unknown="ignore"), cat)])
+pre_tree = ColumnTransformer([("num", SimpleImputer(strategy="median"), num),
+                              ("cat", OneHotEncoder(handle_unknown="ignore"), cat)])
+```
+
+# The workflow
+
+I compare four things: a **baseline** that ignores every feature and just guesses the
+average price; a **linear regression** as a simple, transparent benchmark; and two
+machine-learning models — a **random forest** and **gradient boosting**. The two tree
+models have knobs (how deep, how fast they learn) that must be set. The cardinal rule
+is that the test set plays no part in that choice, so I tune them with 3-fold
+cross-validation *inside the training data only*, and reveal the test set once, at the
+end, to score all four.
+
+```{python}
+#| label: fit
+base_rmse = rmse(yte, np.full(len(yte), ytr.mean()))
+
+lin = Pipeline([("pre", pre_lin), ("m", LinearRegression())]).fit(Xtr, ytr)
+lin_rmse = rmse(yte, lin.predict(Xte))
+
+rf = GridSearchCV(Pipeline([("pre", pre_tree),
+        ("m", RandomForestRegressor(random_state=6400, n_jobs=-1))]),
+        {"m__n_estimators": [150], "m__max_depth": [None, 20]},
+        cv=3, scoring="neg_root_mean_squared_error", n_jobs=-1).fit(Xtr, ytr)
+rf_rmse = rmse(yte, rf.predict(Xte))
+
+gb = GridSearchCV(Pipeline([("pre", pre_tree),
+        ("m", HistGradientBoostingRegressor(random_state=6400))]),
+        {"m__learning_rate": [0.05, 0.1], "m__max_depth": [None]},
+        cv=3, scoring="neg_root_mean_squared_error", n_jobs=-1).fit(Xtr, ytr)
+gb_rmse = rmse(yte, gb.predict(Xte))
+gb_r2   = r2_score(yte, gb.predict(Xte))
+lin_r2  = r2_score(yte, lin.predict(Xte))
+```
+
+# How the models do
+
+```{python}
+#| label: fig-compare
+#| fig-cap: "Out-of-sample prediction error (lower is better), measured on the held-out test set. Each step from the naive baseline to gradient boosting cuts the typical error."
+fig, ax = plt.subplots(figsize=(6, 3.6))
+names = ["Baseline\n(mean)", "Linear\nregression", "Random\nforest", "Gradient\nboosting"]
+vals  = [base_rmse, lin_rmse, rf_rmse, gb_rmse]
+ax.bar(names, vals, color=["#bdc3c7", "#95a5a6", "#5dade2", "#2c3e50"])
+for i, v in enumerate(vals):
+    ax.text(i, v + 1, f"${v:.0f}k", ha="center", fontsize=10)
+ax.set_ylabel("Test error (RMSE, $000s)")
+ax.set_title("Prediction error by model")
+ax.spines[["top", "right"]].set_visible(False)
+plt.tight_layout(); plt.show()
+```
+
+The ladder is clear. Guessing the average price is wrong by about
+**$`{python} f"{base_rmse:.0f}"`k** on a typical block. A linear regression nearly halves
+that to **$`{python} f"{lin_rmse:.0f}"`k**, already explaining
+`{python} f"{lin_r2*100:.0f}"`% of the variation in prices. But both tree models do
+better still, and **gradient boosting is best**, at **$`{python} f"{gb_rmse:.0f}"`k**
+(it accounts for `{python} f"{gb_r2*100:.0f}"`% of the variation). The fancier model
+earns its place — but modestly, and only after the plain benchmark has done most of the
+work.
+
+# What the model relies on — and what it learned
+
+A good prediction is not the same as understanding. So I ask the winning model which
+features it actually leans on, by measuring how much its accuracy falls when each
+feature's values are randomly shuffled.
+
+```{python}
+#| label: fig-importance
+#| fig-cap: "How much the model's accuracy drops when each feature is scrambled. The two location coordinates matter most — more, in this model, than income."
+pi = permutation_importance(gb.best_estimator_, Xte, yte, n_repeats=5,
+                            random_state=6400, n_jobs=-1)
+order = np.argsort(pi.importances_mean)
+fig, ax = plt.subplots(figsize=(6, 3.8))
+ax.barh([X.columns[i] for i in order], [pi.importances_mean[i] for i in order],
+        color="#2c3e50")
+ax.set_xlabel("Drop in accuracy when the feature is shuffled")
+ax.set_title("What the model relies on")
+ax.spines[["top", "right"]].set_visible(False)
+plt.tight_layout(); plt.show()
+```
+
+Here is the surprise. The folk answer — *location* — beats the economist's answer —
+*income*. The block's **latitude and longitude are the model's two most valuable
+features**, each more important than median income. The model has, in effect,
+memorised the map. Figure 3 makes that literal: on the left, the price it predicts
+climbs steadily with income (flattening only at the top, where the 1990 data cap
+values at $500k); on the right, colouring each block by its predicted price redraws
+California, with the Bay Area and the Los Angeles coast glowing expensive and the
+inland Central Valley staying cheap.
+
+```{python}
+#| label: fig-learned
+#| fig-cap: "Left: how predicted price rises with income (a partial-dependence curve, holding other features fixed). Right: predicted price by location — the model rediscovers California's geography, with the coast dear and the interior cheap."
+fig, axes = plt.subplots(1, 2, figsize=(10, 3.9))
+PartialDependenceDisplay.from_estimator(gb.best_estimator_, Xtr, ["median_income"], ax=axes[0])
+axes[0].set_title("Predicted price vs. income"); axes[0].set_ylabel("Predicted price ($000s)")
+pred = gb.best_estimator_.predict(X)
+sc = axes[1].scatter(X.longitude, X.latitude, c=pred, s=3, cmap="viridis", alpha=0.6)
+axes[1].set_title("Predicted price across California")
+axes[1].set_xlabel("Longitude"); axes[1].set_ylabel("Latitude")
+plt.colorbar(sc, ax=axes[1], label="$000s")
+plt.tight_layout(); plt.show()
+```
+
+That is why the tree models beat the linear one. A linear regression can only add a
+fixed premium per degree of latitude; it cannot know that the coast is dear and the
+desert is cheap in a pattern no straight line can trace. The tree models can, and the
+gap between $`{python} f"{lin_rmse:.0f}"`k and $`{python} f"{gb_rmse:.0f}"`k is largely
+the price of that geography.
+
+# Which model, and why
+
+I would ship **gradient boosting**. It has the lowest out-of-sample error, its
+cross-validated tuning never touched the test set, and — the part that matters for
+trusting it — its logic is legible: location first, income second, in shapes that match
+how housing markets actually work. Random forest is a close, defensible second. Linear
+regression is the one to keep in your pocket: it is not the most accurate, but it sets
+the bar every fancier model must clear, and here it cleared most of it alone.
+
+# Takeaway
+
+A complete workflow beats a complicated model. The honest split, the tuning that
+refuses to peek, the plain benchmark, and the look inside are what let us say something
+we can trust: California home prices are predictable to within about
+$`{python} f"{gb_rmse:.0f}"`k, and the single thing that predicts them best is not how
+much people earn but where they stand.
+
+Three honest limits. The data are from 1990, so the dollar figures are history, not
+today's market — the California I actually live in is a far pricier place than this
+snapshot describes. Prices are capped at $500k, which flattens the top of every curve.
+And importance is not causation: the model shows *where* prices are high, not *why* —
+for that you would need the schools, jobs, and zoning the coordinates only stand in for.
+
+---
+
+*Data: the 1990 California census housing dataset (block-group level), committed to the
+repository at `data/housing.csv` so the analysis runs offline with no download. Models
+and interpretation use scikit-learn; every result is generated from the code above with
+a fixed random seed.*
