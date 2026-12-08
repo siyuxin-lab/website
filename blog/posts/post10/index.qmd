@@ -43,7 +43,7 @@ df = pd.read_csv(csv)
 
 # The question
 
-I go to school in California, where housing is famously expensive. That got me
+I had my undergraduate degree at San Diego, California, where housing is famously expensive. That got me
 wondering what actually drives prices here — is it how much people earn, or simply
 where a house sits? Ask anyone and they will say one word: *location*. Ask an
 economist and they will add a second: *income* — richer neighbourhoods, dearer homes.
