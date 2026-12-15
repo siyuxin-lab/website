@@ -1,0 +1,300 @@
+---
+title: "When the Fed Taps the Brakes: A Bayesian SVAR, and a Puzzle"
+author: "Siyu Xin"
+date: 2026-12-14
+categories:
+  - macroeconomics
+  - bayesian
+  - time series
+format:
+  html:
+    toc: true
+    toc-depth: 2
+    code-fold: true
+    code-tools: true
+    theme: cosmo
+jupyter: python3
+execute:
+  warning: false
+  message: false
+---
+
+```{python}
+#| label: setup
+#| include: false
+from pathlib import Path
+import numpy as np, pandas as pd
+import matplotlib.pyplot as plt
+
+csv = Path.cwd() / "data" / "macrodata.csv"
+if not csv.exists():
+    csv = Path.cwd() / "blog" / "posts" / "post11" / "data" / "macrodata.csv"
+df = pd.read_csv(csv, parse_dates=["date"])
+
+# Three variables, in the identifying order: activity, prices, policy rate.
+Y = np.column_stack([100*np.log(df.realgdp), 100*np.log(df.cpi), df.tbilrate.values])
+names = ["Real GDP", "CPI", "T-bill rate"]
+n, p = 3, 4                       # 3 variables, 4 quarterly lags
+start, end = df.date.min().year, df.date.max().year
+
+def lagmat(Y, p):                 # build y_t = c + B1 y_{t-1} + ... + Bp y_{t-p} + u_t
+    T = len(Y) - p
+    X = np.ones((T, 1))
+    for l in range(1, p+1):
+        X = np.column_stack([X, Y[p-l:T+p-l]])
+    return Y[p:], X
+Yd, X = lagmat(Y, p)
+T, k = X.shape                    # T obs, k = n*p+1 regressors per equation
+B_ols = np.linalg.solve(X.T@X, X.T@Yd)
+Sig_ols = ((Yd - X@B_ols).T @ (Yd - X@B_ols)) / (T-k)
+```
+
+# The question
+
+Every time the Federal Reserve changes interest rates, it is making a bet about a
+future nobody can see. Raise rates and the economy *should* cool and inflation *should*
+ease — but we never observe the world where the Fed did nothing, so we can never
+simply read the effect off a chart. The entire job of empirical macroeconomics is to
+isolate the *surprise* in a policy move — the part the economy did not already expect —
+and trace the long shadow it casts.
+
+This post does exactly that, with a **Bayesian Structural Vector Autoregression** estimated
+by **Markov Chain Monte Carlo**. The question is concrete: *when the Fed unexpectedly
+tightens, how deep is the hit to output, how long until it lands, and does tightening
+actually push prices down?* The answer to the last part is not what the textbook says.
+
+# The data and the model
+
+I use three quarterly U.S. series from **`{python} f"{start}"`Q1 to `{python} f"{end}"`Q4**
+(`{python} f"{len(df)}"` observations): real GDP and the consumer price index, both in
+100·log points, and the 3-month Treasury-bill rate, which tracks the Fed's policy rate
+closely. I stop in 2007 on purpose — after 2008 the policy rate sat at zero, and a model
+built on rate *changes* has nothing to work with there.
+
+The three variables enter a VAR with `{python} f"{p}"` lags. A VAR just lets every
+variable depend on the recent past of all three; estimating it is ordinary regression,
+one equation per variable.
+
+# Why a plain VAR cannot find a "shock"
+
+Here is the problem. Run the three regressions and you get three columns of residuals —
+the part of each variable this quarter that last quarter could not predict. But those
+residuals are **correlated with each other**. In the quarter the Fed surprises everyone
+with a hike, the residuals of GDP and prices also move, because all three are buffeted by
+the same underlying forces at once. A reduced-form residual is a *blend* of a monetary
+shock, a demand shock, and a supply shock. You cannot ask "what does a monetary shock
+do?" until you have separated that blend into its ingredients. That separation is called
+**identification**, and the data alone cannot do it — it needs an economic assumption.
+
+## The identifying assumption
+
+I use the standard recursive assumption, which is really a story about *timing*. Order
+the variables [GDP, prices, policy rate]. The assumption: within a single quarter,
+output and prices are sticky — they cannot react to a surprise rate move until the next
+quarter — while the Fed, setting rates at quarter's end, *can* see that quarter's output
+and prices and respond to them. Formally, that makes the contemporaneous relationships a
+lower-triangular matrix, recovered as the Cholesky factor of the residual covariance. The
+monetary policy shock is then the piece of the rate-equation residual left over once the
+Fed's reaction to output and prices has been stripped out — a genuine *surprise*.
+
+# The Bayesian part: prior, likelihood, posterior
+
+A VAR with three variables and four lags has `{python} f"{n*k}"` coefficients plus a
+covariance matrix — a lot of parameters for `{python} f"{len(df)}"` data points, so
+unconstrained estimates are noisy. The Bayesian approach tames this with a **prior**: before
+seeing the data I lean, gently, toward the view that each variable is close to a random
+walk (its own first lag near 1, other coefficients near 0) — the Minnesota prior. The
+**likelihood** is what the VAR says the data should look like given the parameters. Bayes'
+rule multiplies them into the **posterior** — my updated belief about every coefficient
+once the data have spoken. Crucially, the posterior is a full *distribution*, not a single
+estimate, which is what will give the impulse responses honest error bands.
+
+## Why MCMC
+
+That posterior lives in `{python} f"{n*k + n*(n+1)//2}"`-dimensional space, and the object
+I actually care about — the impulse response — is a tangled nonlinear function of all those
+parameters. There is no formula for its distribution. So I **sample**: I draw thousands of
+plausible (coefficients, covariance) pairs from the posterior and compute the impulse
+response for each. A **Gibbs sampler** makes the draws easy by alternating two steps whose
+conditional distributions *are* known — draw the coefficients given the covariance, then the
+covariance given the coefficients — and repeating. The cloud of answers that results *is*
+the posterior of the impulse response.
+
+```{python}
+#| label: gibbs
+#| include: false
+# ---- Minnesota prior ----
+b0 = np.zeros((k, n))
+for i in range(n): b0[1+i, i] = 1.0           # own first lag -> 1 (random walk)
+beta0 = b0.flatten(order="F")
+sig = np.array([np.sqrt(((lagmat(Y[:,[i]],p)[0] - lagmat(Y[:,[i]],p)[1] @
+        np.linalg.solve(lagmat(Y[:,[i]],p)[1].T@lagmat(Y[:,[i]],p)[1],
+        lagmat(Y[:,[i]],p)[1].T@lagmat(Y[:,[i]],p)[0]))**2).mean()) for i in range(n)])
+lam1, lam2, lam3 = 0.5, 0.5, 1.0              # tightness, cross-variable, lag decay
+Vd = np.zeros((k, n))
+for i in range(n):
+    Vd[0, i] = (sig[i]*1e3)**2
+    for l in range(1, p+1):
+        for j in range(n):
+            row = 1 + (l-1)*n + j
+            Vd[row, i] = (lam1/l**lam3)**2 if i==j else (lam1*lam2/l**lam3*sig[i]/sig[j])**2
+V0inv = np.diag(1.0/Vd.flatten(order="F"))
+nu0, S0 = n+2, np.eye(n)
+XtX, XtY = X.T@X, X.T@Yd
+
+def iw_draw(S, nu, r):
+    L = np.linalg.cholesky(np.linalg.inv(S)); A = np.zeros((n, n))
+    for i in range(n):
+        A[i, i] = np.sqrt(r.chisquare(nu - i))
+        for j in range(i): A[i, j] = r.standard_normal()
+    return np.linalg.inv(L @ A @ A.T @ L.T)
+
+def gibbs(ndraw, burn, seed):
+    r = np.random.default_rng(seed); Sig = Sig_ols.copy(); KB, KS = [], []
+    for it in range(ndraw+burn):
+        Si = np.linalg.inv(Sig)
+        Vp = np.linalg.inv(V0inv + np.kron(Si, XtX))
+        bp = Vp @ (V0inv@beta0 + (XtY@Si).flatten(order="F"))
+        beta = bp + np.linalg.cholesky((Vp+Vp.T)/2) @ r.standard_normal(n*k)
+        B = beta.reshape((k, n), order="F")
+        Sig = iw_draw(S0 + (Yd-X@B).T@(Yd-X@B), nu0+T, r)
+        if it >= burn: KB.append(B); KS.append(Sig)
+    return np.array(KB), np.array(KS)
+
+ND, BU, SEEDS = 3000, 1500, [1, 2, 3, 4]       # 4 chains
+chains = [gibbs(ND, BU, s) for s in SEEDS]
+Ball = np.concatenate([c[0] for c in chains]); Sall = np.concatenate([c[1] for c in chains])
+ndraws = Ball.shape[0]
+
+# ---- impulse responses to a +1 SD monetary policy shock ----
+H = 20
+def irf(B, Sig):
+    shock = np.linalg.cholesky(Sig)[:, 2]      # 3rd structural shock = policy
+    hist = [shock.copy()]
+    for h in range(1, H+1):
+        acc = np.zeros(n)
+        for l in range(1, p+1):
+            if h-l >= 0: acc += hist[h-l] @ B[1+(l-1)*n:1+l*n, :]
+        hist.append(acc)
+    return np.array(hist)
+IRF = np.array([irf(Ball[i], Sall[i]) for i in range(ndraws)])
+med = np.percentile(IRF, 50, 0)
+lo68, hi68 = np.percentile(IRF, 16, 0), np.percentile(IRF, 84, 0)
+lo90, hi90 = np.percentile(IRF, 5, 0), np.percentile(IRF, 95, 0)
+
+# ---- convergence diagnostics ----
+def rhat(cs):
+    m, nn = len(cs), len(cs[0]); mu = np.array([c.mean() for c in cs])
+    W = np.mean([c.var(ddof=1) for c in cs]); Bv = nn*mu.var(ddof=1)
+    return float(np.sqrt(((nn-1)/nn*W + Bv/nn)/W))
+def ess(x):
+    x = x-x.mean(); v = x@x/len(x); s = 0.0
+    for t in range(1, min(400, len(x)//2)):
+        rt = (x[:-t]@x[t:])/len(x)/v
+        if rt < 0: break
+        s += rt
+    return len(x)/(1+2*s)
+coef_chains = [c[0][:,1+2,2] for c in chains]        # T-bill own first lag
+sig_chains  = [c[1][:,2,2]   for c in chains]
+rhat_coef, rhat_sig = rhat(coef_chains), rhat(sig_chains)
+ess_coef = ess(np.concatenate(coef_chains))
+
+# ---- headline numbers for the text ----
+tbill0 = med[0,2]
+gdp_tr, gdp_tr_h = med[:,0].min(), int(med[:,0].argmin())
+cpi_pk, cpi_pk_h = med[:,1].max(), int(med[:,1].argmax())
+gdp_sig = next((h for h in range(H+1) if hi90[h,0] < 0), None)     # first horiz GDP<0 (90%)
+cpi_sig = max([h for h in range(H+1) if lo90[h,1] > 0], default=0) # last horiz CPI>0 (90%)
+```
+
+# What a rate surprise does
+
+```{python}
+#| label: fig-irf
+#| fig-cap: "Posterior impulse responses to a one-standard-deviation surprise tightening. Solid line is the posterior median; shaded bands are 68% and 90% credible intervals. A rate shock lowers output with a long lag — and, puzzlingly, does not lower prices."
+titles = ["Real GDP (%)", "CPI (%)", "T-bill rate (pp)"]; cols = ["#2c3e50", "#c0392b", "#2c3e50"]
+hz = np.arange(H+1); fig, ax = plt.subplots(1, 3, figsize=(11, 3.4))
+for i in range(3):
+    ax[i].fill_between(hz, lo90[:,i], hi90[:,i], color=cols[i], alpha=.15)
+    ax[i].fill_between(hz, lo68[:,i], hi68[:,i], color=cols[i], alpha=.30)
+    ax[i].plot(hz, med[:,i], color=cols[i], lw=2); ax[i].axhline(0, color="k", lw=.7, ls="--")
+    ax[i].set_title(titles[i]); ax[i].set_xlabel("Quarters after shock")
+    ax[i].spines[["top","right"]].set_visible(False)
+plt.tight_layout(); plt.show()
+```
+
+The surprise raises the policy rate by about
+**`{python} f"{tbill0:.2f}"` percentage points** on impact, and the increase takes roughly
+five years to drain away — monetary surprises are persistent, not one-quarter blips.
+
+Output behaves exactly as Milton Friedman warned: with "long and variable lags." For the
+first year the GDP response is a statistical non-event — its credible band straddles zero.
+Only from about quarter `{python} f"{gdp_sig}"` does a clear decline open up, deepening to a
+trough of **`{python} f"{gdp_tr:.2f}"`%** around quarter `{python} f"{gdp_tr_h}"` — some
+**`{python} f"{gdp_tr_h/4:.0f}"` years** after the hike. A central banker who tightens today
+and checks the output data next quarter will see nothing, and may wrongly conclude the
+move did no harm.
+
+# The puzzle
+
+Now the surprise. Tighter money is supposed to *cool* prices. It does the opposite here:
+the CPI response is **positive**, and significantly so — its 90% band sits entirely above
+zero from the first quarter out to roughly quarter `{python} f"{cpi_sig}"`, peaking near
+**+`{python} f"{cpi_pk:.2f}"`%** around quarter `{python} f"{cpi_pk_h}"`. Prices *rise*
+after a rate hike. This is the famous **"price puzzle,"** and it is not a bug in my code —
+it is one of the most reliable findings in the whole monetary-VAR literature.
+
+The leading explanation is that the Fed knows things my three-variable model does not. The
+Fed raises rates precisely when it *foresees* inflation coming — from commodity prices,
+surveys, a hundred signals outside this little system. The recursive scheme, blind to that
+foresight, mislabels an *anticipatory* hike as a *causal* one, and so pins the Fed's
+tightening to the very inflation it was leaning against. The standard remedy is to add a
+commodity-price index that proxies for the Fed's information; the puzzle then shrinks. The
+honest reading is not "rate hikes cause inflation" but "my identifying assumption is too
+simple to fully untangle the Fed's foresight from its actions."
+
+# Did the sampler converge?
+
+```{python}
+#| label: fig-diag
+#| fig-cap: "Left: traces of one coefficient across all four chains overlap into a single fuzzy band — the chains agree and mix well. Right: the pooled posterior for that coefficient."
+tr = np.array(coef_chains); fig, ax = plt.subplots(1, 2, figsize=(10, 3.1))
+for c in range(tr.shape[0]): ax[0].plot(tr[c][::5], lw=.5, alpha=.8)
+ax[0].set_title("MCMC traces — 4 chains"); ax[0].set_xlabel("draw (thinned)")
+ax[1].hist(tr.flatten(), bins=50, color="#2c3e50", alpha=.85)
+ax[1].set_title("Posterior density"); ax[1].set_xlabel("coefficient value")
+for a in ax: a.spines[["top","right"]].set_visible(False)
+plt.tight_layout(); plt.show()
+```
+
+Inference is only worth as much as the sampler behind it. Across
+**`{python} f"{len(SEEDS)}"` chains and `{python} f"{ndraws:,}"` retained draws**, the
+Gelman–Rubin statistic — which compares variation *between* chains to variation *within*
+them — is **`{python} f"{max(rhat_coef, rhat_sig):.3f}"`** (anything under 1.01 signals
+convergence), and the effective sample size for the coefficient shown runs into the
+thousands. The four traces above lie on top of one another: the chains started in different
+places and ended up describing the same distribution.
+
+# Takeaway
+
+Pieced together, the four tools tell one story. **Identification** turns a correlated mess
+of residuals into an interpretable policy surprise; the **Bayesian prior** keeps an
+over-parameterised model honest; **MCMC** converts that model into a full distribution of
+outcomes; and **impulse responses with credible bands** show not just a point estimate but
+how sure we should be of it. The economics that falls out is sober: a rate surprise bites
+output only after years, and whether it even lowers prices depends on an assumption we
+cannot test from inside the model. A confident single number would have hidden both lessons.
+
+---
+
+*Three honest limits. The recursive timing assumption is a genuine assumption, not a fact —
+the price puzzle is the data telling us it is too simple. The sample stops in 2007 to avoid
+the zero-rate era, so these are the dynamics of the pre-crisis economy, estimated as if one
+linear relationship held across five decades. And a one-standard-deviation shock is a
+typical surprise, not a dramatic one; the responses scale, but the real world rarely moves
+in tidy single shocks.*
+
+*Data: the quarterly U.S. macro series bundled with `statsmodels` (1959Q1–2007Q4),
+committed to the repository at `data/macrodata.csv` so the analysis runs offline with no
+download. The VAR, Minnesota prior, Gibbs sampler, and impulse responses are all coded from
+scratch in NumPy above, with a fixed seed per chain.*
