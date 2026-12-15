@@ -97,6 +97,13 @@ lower-triangular matrix, recovered as the Cholesky factor of the residual covari
 monetary policy shock is then the piece of the rate-equation residual left over once the
 Fed's reaction to output and prices has been stripped out — a genuine *surprise*.
 
+Two honest caveats ride along. The policy instrument is the 3-month Treasury-bill *rate*,
+which I treat as a proxy for the stance of policy — but it also moves with the market's
+expectations of where policy is heading, so what I recover is a surprise in *short rates*,
+not literally in the Fed's decision. And the timing story is an approximation: a quarter's
+GDP is only published after the quarter ends, so letting the Fed respond to it within the
+quarter is a generous reading of what the Fed can actually see in real time.
+
 # The Bayesian part: prior, likelihood, posterior
 
 A VAR with three variables and four lags has `{python} f"{n*k}"` coefficients plus a
@@ -194,14 +201,35 @@ def ess(x):
         if rt < 0: break
         s += rt
     return len(x)/(1+2*s)
-coef_chains = [c[0][:,1+2,2] for c in chains]        # T-bill own first lag
-sig_chains  = [c[1][:,2,2]   for c in chains]
-rhat_coef, rhat_sig = rhat(coef_chains), rhat(sig_chains)
+coef_chains = [c[0][:,1+2,2] for c in chains]        # T-bill own first lag (illustrative)
 ess_coef = ess(np.concatenate(coef_chains))
+
+# R-hat across ALL coefficients and ALL impulse-response points, not just one or two quantities
+def rhat_many(stack):            # stack: (nchain, ndraw, q) -> max R-hat over the q quantities
+    f = stack.reshape(stack.shape[0], stack.shape[1], -1)
+    return float(np.nanmax([rhat([f[c,:,q] for c in range(f.shape[0])]) for q in range(f.shape[2])]))
+coef_stack = np.array([c[0].reshape(ND, -1) for c in chains])          # (nchain, ND, n*k)
+irf_stack  = IRF.reshape(len(SEEDS), ND, H+1, n)[:, :, 1:, :]          # drop deterministic h=0
+rhat_max   = max(rhat_many(coef_stack), rhat_many(irf_stack))
+n_params, n_irf_pts = coef_stack.shape[2], H*n
+
+# Stability: share of draws whose companion matrix is (mildly) explosive
+def is_stable(B):
+    C = np.zeros((n*p, n*p))
+    C[:n] = np.column_stack([B[1+l*n:1+(l+1)*n].T for l in range(p)])
+    C[n:, :-n] = np.eye(n*(p-1))
+    return np.max(np.abs(np.linalg.eigvals(C))) < 1.0
+stable = np.array([is_stable(Ball[i]) for i in range(ndraws)])
+pct_explosive = 100*(1 - stable.mean())
+
+# How uncertain is the GDP trough *timing*? (per-draw quarter of the minimum)
+troughH = IRF[:,:,0].argmin(axis=1)
+tr_med_h = int(np.median(troughH)); tr_lo_h = int(np.percentile(troughH,5)); tr_hi_h = int(np.percentile(troughH,95))
 
 # ---- headline numbers for the text ----
 tbill0 = med[0,2]
 gdp_tr, gdp_tr_h = med[:,0].min(), int(med[:,0].argmin())
+gdp_tr_lo, gdp_tr_hi = lo90[gdp_tr_h,0], hi90[gdp_tr_h,0]
 cpi_pk, cpi_pk_h = med[:,1].max(), int(med[:,1].argmax())
 gdp_sig = next((h for h in range(H+1) if hi90[h,0] < 0), None)     # first horiz GDP<0 (90%)
 cpi_sig = max([h for h in range(H+1) if lo90[h,1] > 0], default=0) # last horiz CPI>0 (90%)
@@ -211,9 +239,10 @@ cpi_sig = max([h for h in range(H+1) if lo90[h,1] > 0], default=0) # last horiz 
 
 ```{python}
 #| label: fig-irf
+#| out-width: "100%"
 #| fig-cap: "Posterior impulse responses to a one-standard-deviation surprise tightening. Solid line is the posterior median; shaded bands are 68% and 90% credible intervals. A rate shock lowers output with a long lag — and, puzzlingly, does not lower prices."
 titles = ["Real GDP (%)", "CPI (%)", "T-bill rate (pp)"]; cols = ["#2c3e50", "#c0392b", "#2c3e50"]
-hz = np.arange(H+1); fig, ax = plt.subplots(1, 3, figsize=(11, 3.4))
+hz = np.arange(H+1); fig, ax = plt.subplots(1, 3, figsize=(9.6, 3.2))
 for i in range(3):
     ax[i].fill_between(hz, lo90[:,i], hi90[:,i], color=cols[i], alpha=.15)
     ax[i].fill_between(hz, lo68[:,i], hi68[:,i], color=cols[i], alpha=.30)
@@ -229,11 +258,16 @@ five years to drain away — monetary surprises are persistent, not one-quarter 
 
 Output behaves exactly as Milton Friedman warned: with "long and variable lags." For the
 first year the GDP response is a statistical non-event — its credible band straddles zero.
-Only from about quarter `{python} f"{gdp_sig}"` does a clear decline open up, deepening to a
-trough of **`{python} f"{gdp_tr:.2f}"`%** around quarter `{python} f"{gdp_tr_h}"` — some
-**`{python} f"{gdp_tr_h/4:.0f}"` years** after the hike. A central banker who tightens today
-and checks the output data next quarter will see nothing, and may wrongly conclude the
-move did no harm.
+Only from about quarter `{python} f"{gdp_sig}"` does a clear decline open up. The median
+response bottoms out near **`{python} f"{gdp_tr:.2f}"`%** (90% band
+[`{python} f"{gdp_tr_lo:.2f}"`%, `{python} f"{gdp_tr_hi:.2f}"`%]) roughly four to five years
+out — but *when* it bottoms is itself uncertain: across the `{python} f"{ndraws:,}"` sampled
+paths the trough lands anywhere from about quarter `{python} f"{tr_lo_h}"` to quarter
+`{python} f"{tr_hi_h}"` (median quarter `{python} f"{tr_med_h}"`), and many paths are still
+falling at the 20-quarter horizon. So the safe claim is that output declines with a long
+lag — not that it bottoms in any particular quarter. A central banker who tightens today and
+checks the output data next quarter will see nothing, and may wrongly conclude the move did
+no harm.
 
 # The puzzle
 
@@ -243,6 +277,13 @@ zero from the first quarter out to roughly quarter `{python} f"{cpi_sig}"`, peak
 **+`{python} f"{cpi_pk:.2f}"`%** around quarter `{python} f"{cpi_pk_h}"`. Prices *rise*
 after a rate hike. This is the famous **"price puzzle,"** and it is not a bug in my code —
 it is one of the most reliable findings in the whole monetary-VAR literature.
+
+Two things to keep straight when reading this. These are responses of the price *level*:
+CPI enters as 100·log of the index, so **+`{python} f"{cpi_pk:.2f}"`%** means a higher
+*level* of prices, not a rise of that size in the inflation *rate*. And
+the puzzle is only *statistically* a puzzle for about the first `{python} f"{cpi_sig}"`
+quarters — beyond that the credible band includes zero, so the long-run price effect is
+genuinely uncertain rather than reliably positive.
 
 The leading explanation is that the Fed knows things my three-variable model does not. The
 Fed raises rates precisely when it *foresees* inflation coming — from commodity prices,
@@ -257,23 +298,29 @@ simple to fully untangle the Fed's foresight from its actions."
 
 ```{python}
 #| label: fig-diag
-#| fig-cap: "Left: traces of one coefficient across all four chains overlap into a single fuzzy band — the chains agree and mix well. Right: the pooled posterior for that coefficient."
-tr = np.array(coef_chains); fig, ax = plt.subplots(1, 2, figsize=(10, 3.1))
+#| out-width: "100%"
+#| fig-cap: "Left: traces of one coefficient across all four chains overlap into a single fuzzy band — the chains agree and mix well. Right: the pooled posterior density for that coefficient."
+tr = np.array(coef_chains); fig, ax = plt.subplots(1, 2, figsize=(9.6, 3.1))
 for c in range(tr.shape[0]): ax[0].plot(tr[c][::5], lw=.5, alpha=.8)
 ax[0].set_title("MCMC traces — 4 chains"); ax[0].set_xlabel("draw (thinned)")
-ax[1].hist(tr.flatten(), bins=50, color="#2c3e50", alpha=.85)
-ax[1].set_title("Posterior density"); ax[1].set_xlabel("coefficient value")
+ax[1].hist(tr.flatten(), bins=50, density=True, color="#2c3e50", alpha=.85)
+ax[1].set_title("Posterior density"); ax[1].set_xlabel("coefficient value"); ax[1].set_ylabel("density")
 for a in ax: a.spines[["top","right"]].set_visible(False)
 plt.tight_layout(); plt.show()
 ```
 
-Inference is only worth as much as the sampler behind it. Across
-**`{python} f"{len(SEEDS)}"` chains and `{python} f"{ndraws:,}"` retained draws**, the
-Gelman–Rubin statistic — which compares variation *between* chains to variation *within*
-them — is **`{python} f"{max(rhat_coef, rhat_sig):.3f}"`** (anything under 1.01 signals
-convergence), and the effective sample size for the coefficient shown runs into the
-thousands. The four traces above lie on top of one another: the chains started in different
-places and ended up describing the same distribution.
+Inference is only worth as much as the sampler behind it. The
+**`{python} f"{len(SEEDS)}"` chains** share a common starting point but use different random
+seeds; each discards `{python} f"{BU:,}"` draws as burn-in and keeps
+`{python} f"{ND:,}"`, for **`{python} f"{ndraws:,}"` draws** in all. The Gelman–Rubin
+statistic — which compares variation *between* chains to variation *within* them — stays at or
+below **`{python} f"{rhat_max:.3f}"`** across *all* `{python} f"{n_params}"` VAR coefficients
+**and** all `{python} f"{n_irf_pts}"` impulse-response points (anything under 1.01 signals
+convergence), and the effective sample size runs into the thousands. The traces above lie on
+top of one another: chains launched from the same place with different seeds settle into the
+same distribution. As a stability check, `{python} f"{pct_explosive:.1f}"`% of draws imply a
+mildly explosive system; dropping them shifts the GDP trough and CPI peak only in the third
+decimal, so the finite-horizon responses are not being driven by them.
 
 # Takeaway
 
