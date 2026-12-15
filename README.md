@@ -7,17 +7,17 @@ The analysis is fully reproducible and runs offline: the dataset is committed to
 Where to find everything
 blog/posts/post11/index.qmd has the code and the blog post.
 blog/posts/post11/data/macrodata.csv is the committed dataset (read directly, no download).
-The three figures are generated at render time into blog/posts/post11/index_files/.
+The two figures (impulse responses; MCMC diagnostics) are generated at render time into blog/posts/post11/index_files/.
 How to run the analysis
 
-Download the whole repository and open website2.Rproj in RStudio. You will need R, Quarto, and Python (this post uses Python chunks; Anaconda's base environment already has what is needed).
+Download the whole repository and open the project's .Rproj file (at the repository root) in RStudio. You will need R, Quarto, and Python (this post uses Python chunks, so Jupyter must be available; Anaconda's base environment already has what is needed).
 
 The post uses standard scientific-Python packages — numpy, pandas, and matplotlib. If any is missing, install with:
 
 bash
 pip install pandas numpy matplotlib
 
-Then open blog/posts/post11/index.qmd and click Render. Quarto runs the Python chunks, which read the local CSV, estimate the VAR, run the Gibbs sampler across four chains, compute convergence diagnostics, and draw the impulse responses with credible bands. The full render takes well under a minute.
+Then open blog/posts/post11/index.qmd and click Render. Quarto runs the Python chunks, which read the local CSV, estimate the VAR, run the Gibbs sampler across four chains, compute convergence diagnostics, and draw the impulse responses with credible bands. The full render takes well under a minute. Alternatively, from the repository root: quarto render blog/posts/post11/index.qmd.
 
 Method and data
 Data: quarterly U.S. macroeconomic series bundled with statsmodels (1959Q1–2007Q4, 196 observations), stopping before the 2008 zero-rate era. Three variables enter the VAR: real GDP and the consumer price index (both in 100·log points) and the 3-month Treasury-bill rate as the policy-rate proxy, committed here as data/macrodata.csv.
