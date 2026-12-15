@@ -1,3 +1,29 @@
+Blog Post 11: When the Fed Taps the Brakes: A Bayesian SVAR, and a Puzzle
+
+This post estimates and explains a Bayesian Structural Vector Autoregression (SVAR) with Markov Chain Monte Carlo to ask a concrete macroeconomic question: when the Federal Reserve unexpectedly tightens, how deep is the hit to output, how long until it lands, and does tightening actually push prices down. It identifies a monetary policy shock through a recursive (Cholesky) timing assumption, places a Minnesota prior over the VAR, samples the posterior with a Gibbs sampler, checks convergence, and constructs posterior impulse-response functions with credible intervals — including the well-known "price puzzle."
+
+The analysis is fully reproducible and runs offline: the dataset is committed to the repository, and every number and figure is generated from the code with a fixed random seed.
+
+Where to find everything
+blog/posts/post11/index.qmd has the code and the blog post.
+blog/posts/post11/data/macrodata.csv is the committed dataset (read directly, no download).
+The two figures (impulse responses; MCMC diagnostics) are generated at render time into blog/posts/post11/index_files/.
+How to run the analysis
+
+Download the whole repository and open the project's .Rproj file (at the repository root) in RStudio. You will need R, Quarto, and Python (this post uses Python chunks, so Jupyter must be available; Anaconda's base environment already has what is needed).
+
+The post uses standard scientific-Python packages — numpy, pandas, and matplotlib. If any is missing, install with:
+
+bash
+pip install pandas numpy matplotlib
+
+Then open blog/posts/post11/index.qmd and click Render. Quarto runs the Python chunks, which read the local CSV, estimate the VAR, run the Gibbs sampler across four chains, compute convergence diagnostics, and draw the impulse responses with credible bands. The full render takes well under a minute. Alternatively, from the repository root: quarto render blog/posts/post11/index.qmd.
+
+Method and data
+Data: quarterly U.S. macroeconomic series bundled with statsmodels (1959Q1–2007Q4, 196 observations), stopping before the 2008 zero-rate era. Three variables enter the VAR: real GDP and the consumer price index (both in 100·log points) and the 3-month Treasury-bill rate as the policy-rate proxy, committed here as data/macrodata.csv.
+Model: a VAR with four lags; recursive (Cholesky) identification of a monetary policy shock under the timing assumption that output and prices do not react within the quarter, while the policy rate does. A Minnesota prior shrinks each variable toward a random walk.
+Estimation: an independent Normal-inverse-Wishart Gibbs sampler (four chains, 12,000 retained draws), coded from scratch in NumPy; convergence checked with the Gelman–Rubin statistic, effective sample size, and trace plots; posterior impulse responses reported with 68% and 90% credible intervals.
+
 Blog Post 10: What Makes a House Expensive? A Machine-Learning Workflow, Start to Finish
 
 This post runs a complete machine-learning workflow on California housing data to ask two linked questions: how accurately can a model predict home prices, and what has it actually learned when it does. It compares a naive baseline and a linear-regression benchmark against two machine-learning models (random forest and gradient boosting), tunes the tree models with cross-validation that never touches the test set, evaluates all four out of sample, and then opens the winning model with permutation feature importance and partial-dependence plots.
